@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Web Crawl Search</title>
+  <style>
+    :root { color-scheme: light dark; font-family: Inter, system-ui, sans-serif; }
+    body { max-width: 920px; margin: 40px auto; padding: 0 18px; line-height: 1.5; }
+    .muted { opacity: .7; }
+    .panel { border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: 14px; padding: 18px; margin: 18px 0; }
+    input, button { box-sizing: border-box; font: inherit; padding: 11px 12px; border-radius: 9px; border: 1px solid #8888; }
+    input { width: 100%; margin: 6px 0 12px; }
+    button { cursor: pointer; font-weight: 650; }
+    button:disabled { opacity: .5; cursor: wait; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .result { padding: 14px 0; border-top: 1px solid #8885; overflow-wrap: anywhere; }
+    a { color: #3b82f6; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+    @media (max-width: 600px) { .grid { grid-template-columns: 1fr; } body { margin-top: 22px; } }
+  </style>
+</head>
+<body>
+  <h1>Web Crawl Search</h1>
+  <p class="muted">Your own MongoDB-backed web index. Results come from the pages your crawler has collected.</p>
+  <section class="panel">
+    <label for="apiKey">API key (only if API_KEY is configured)</label>
+    <input id="apiKey" type="password" autocomplete="off" placeholder="Optional local API key">
+    <h2>1. Crawl a website</h2>
+    <label for="seed">Website URL</label>
+    <input id="seed" type="url" value="https://example.com" required>
+    <div class="grid">
+      <div><label for="maxPages">Maximum pages</label><input id="maxPages" type="number" min="1" max="500" value="20"></div>
+      <div><label for="maxDepth">Maximum depth</label><input id="maxDepth" type="number" min="0" max="8" value="2"></div>
+    </div>
+    <button id="crawlBtn" onclick="startCrawl()">Start crawl</button>
+    <pre id="crawlStatus" aria-live="polite"></pre>
+  </section>
+  <section class="panel">
+    <h2>2. Search your index</h2>
+    <form onsubmit="searchPages(event)">
+      <label for="query">Search query</label>
+      <input id="query" placeholder="e.g. web crawling robots sitemap" required>
+      <button type="submit">Search indexed pages</button>
+    </form>
+    <div id="results" aria-live="polite"></div>
+  </section>
+  <section class="panel">
+    <h2>3. System status</h2>
+    <button onclick="refreshStats()">Refresh stats</button>
+    <pre id="stats">Loading…</pre>
+    <p class="muted"><a href="/docs">API docs</a> · <a href="/health">Health check</a></p>
+  </section>
+<script>
+async function api(path, options = {}) {
+  const key = document.getElementById('apiKey').value;
+  const response = await fetch(path, {
+    ...options,
+    headers: {'Content-Type':'application/json', ...(key ? {'X-API-Key':key} : {}), ...(options.headers || {})}
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+  return data;
+}
+async function startCrawl() {
+  const button = document.getElementById('crawlBtn');
+  const output = document.getElementById('crawlStatus');
+  button.disabled = true;
+  output.textContent = 'Submitting crawl job…';
+  try {
+    const data = await api('/api/crawl', {method:'POST', body:JSON.stringify({
+      seed_url:document.getElementById('seed').value,
+      max_pages:Number(document.getElementById('maxPages').value),
+      max_depth:Number(document.getElementById('maxDepth').value),
+      same_domain:true
+    })});
+    window.currentJob = data.job_id;
+    output.textContent = JSON.stringify(data, null, 2);
+    pollJob();
+  } catch (error) { output.textContent = 'Error: ' + error.message; }
+  finally { button.disabled = false; refreshStats(); }
+}
+async function pollJob() {
+  if (!window.currentJob) return;
+  const output = document.getElementById('crawlStatus');
+  try {
+    const job = await api('/api/jobs/' + window.currentJob);
+    output.textContent = JSON.stringify(job, null, 2);
+    if (['queued','running'].includes(job.status)) setTimeout(pollJob, 2500);
+    else refreshStats();
+  } catch (error) { output.textContent += '\nProgress error: ' + error.message; }
+}
+async function searchPages(event) {
+  event.preventDefault();
+  const output = document.getElementById('results');
+  output.textContent = 'Searching…';
+  try {
+    const q = document.getElementById('query').value;
+    const data = await api('/api/search?q=' + encodeURIComponent(q) + '&limit=20');
+    output.replaceChildren();
+    if (!data.results.length) { output.textContent = 'No indexed matches yet. Crawl a site first.'; return; }
+    for (const item of data.results) {
+      const article = document.createElement('article'); article.className = 'result';
+      const link = document.createElement('a'); link.href = item.url; link.target = '_blank';
+      link.rel = 'noopener noreferrer'; link.textContent = item.title || item.url;
+      const meta = document.createElement('div'); meta.className = 'muted';
+      meta.textContent = item.domain + ' · ' + (item.fetched_at || 'unknown fetch date');
+      const snippet = document.createElement('p'); snippet.textContent = item.description || item.snippet || '';
+      article.append(link, meta, snippet); output.append(article);
+    }
+  } catch (error) { output.textContent = 'Error: ' + error.message; }
+}
+async function refreshStats() {
+  try { document.getElementById('stats').textContent = JSON.stringify(await api('/api/stats'), null, 2); }
+  catch (error) { document.getElementById('stats').textContent = 'Error: ' + error.message; }
+}
+refreshStats();
+</script>
+</body>
+</html>
