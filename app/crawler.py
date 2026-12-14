@@ -176,6 +176,58 @@ class CrawlerWorker:
                 raise FetchError(f"Network error: {type(exc).__name__}") from exc
         raise FetchError("Could not fetch URL")
 
+    async def _render_javascript(self, url: str) -> bytes | None:
+        if not settings.enable_playwright:
+            return None
+        try:
+            from playwright.async_api import async_playwright
+        except ImportError:
+            logger.warning("ENABLE_PLAYWRIGHT=true but Playwright is not installed")
+            return None
+        browser = None
+        try:
+            async with async_playwright() as playwright:
+                browser = await playwright.chromium.launch(headless=True)
+                context = await browser.new_context(user_agent=settings.user_agent)
+                page = await context.new_page()
+
+                async def guard_route(route) -> None:
+                    try:
+                        await asyncio.to_thread(
+                            validate_public_url,
+                            route.request.url,
+                            settings.allow_private_networks,
+                        )
+                    except Exception:
+                        await route.abort()
+                    else:
+                        await route.continue_()
+
+                await page.route("**/*", guard_route)
+                await page.goto(
+                    url,
+                    wait_until="domcontentloaded",
+                    timeout=int(settings.request_timeout_seconds * 1000),
+                )
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=3000)
+                except Exception:
+                    pass
+                html = await page.content()
+                await context.close()
+                await browser.close()
+                browser = None
+                return html.encode("utf-8")
+        except Exception as exc:
+            logger.info("JavaScript rendering failed for %s: %s", url, type(exc).__name__)
+            return None
+        finally:
+            if browser is not None:
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
+
     async def _sitemap_urls(self, url: str, job: dict, parser: RobotFileParser,
                             delay: float) -> list[str]:
         parsed = urlsplit(url)
@@ -261,6 +313,16 @@ class CrawlerWorker:
                 canonical = final_url
             else:
                 page = extract_content(body, mime, final_url)
+                if (
+                    settings.enable_playwright
+                    and mime.lower().startswith(("text/html", "application/xhtml+xml"))
+                    and len(page.text) < settings.playwright_min_text_chars
+                ):
+                    rendered = await self._render_javascript(final_url)
+                    if rendered:
+                        rendered_page = extract_content(rendered, "text/html", final_url)
+                        if len(rendered_page.text) > len(page.text):
+                            page = rendered_page
                 canonical = page.canonical_url or final_url
                 page_links = page.links
                 page_title = page.title
