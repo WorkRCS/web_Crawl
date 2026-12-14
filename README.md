@@ -1,0 +1,1 @@
+This repository is being bootstrapped with the local-first Web Crawl Search MVP. See the full setup and feature documentation in this file; the complete source tree is added in the next commit.
